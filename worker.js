@@ -113,7 +113,6 @@ const chooseOptimalSize = (sizes = [], preferred = "w500") => {
   if (!Array.isArray(sizes) || sizes.length === 0) return "original";
   if (sizes.includes(preferred)) return preferred;
   
-  // Try to find closest larger size if preferred not available
   const sortedSizes = sizes
     .filter(s => s !== "original")
     .sort((a, b) => {
@@ -140,6 +139,53 @@ const formatExternalId = (source, id) => {
       return id;
   }
 };
+
+class FilenameParser {
+  static parse(filename) {
+    if (!filename) return { title: null, year: null, season: null, episode: null };
+
+    // Remove extension
+    let clean = filename.replace(/\.[^/.]+$/, "");
+
+    // Extract season and episode
+    let season = null;
+    let episode = null;
+    const tvMatch = clean.match(/[ ._(]S(\d+)E(\d+)[ ._) ]/i);
+    if (tvMatch) {
+      season = parseInt(tvMatch[1]);
+      episode = parseInt(tvMatch[2]);
+      clean = clean.split(tvMatch[0])[0];
+    }
+
+    // Extract year (usually 4 digits starting with 19 or 20)
+    let year = null;
+    const yearMatch = clean.match(/[ ._(]((19|20)\d{2})[ ._) ]/);
+    if (yearMatch) {
+      year = yearMatch[1];
+      clean = clean.split(yearMatch[0])[0];
+    }
+
+    // Common noise patterns
+    const noise = [
+      /\b(1080p|720p|2160p|4k|uhd|hd)\b/gi,
+      /\b(x264|x265|h264|h265|hevc)\b/gi,
+      /\b(bluray|webrip|web-dl|hdrip|brrip|dvdrip|web)\b/gi,
+      /\b(aac|dd5\.1|dts|ac3|atmos)\b/gi,
+      /\b(multi|dual|audio|subs|subbed)\b/gi,
+      /\b(extended|directors\.cut|remastered|unrated)\b/gi,
+      /[\[\]()]/g
+    ];
+
+    noise.forEach(pattern => {
+      clean = clean.replace(pattern, "");
+    });
+
+    clean = clean.replace(/[._]/g, " ").trim();
+    clean = clean.replace(/\s+/g, " ");
+
+    return { title: clean, year, season, episode };
+  }
+}
 
 /* ========== API Clients ========== */
 class TmdbClient {
@@ -316,6 +362,7 @@ class TvdbClient {
 /* ========== Image Processing ========== */
 class ImageProcessor {
   static async enrichImageList(images, client, imageType) {
+    if (!Array.isArray(images)) return [];
     return Promise.all(
       images.map(async (img) => ({
         ...img,
@@ -323,6 +370,7 @@ class ImageProcessor {
           small: await client.buildImageUrl(img.file_path, imageType, imageType === "poster" ? "w92" : "w300"),
           medium: await client.buildImageUrl(img.file_path, imageType, imageType === "poster" ? "w500" : "w780"),
           large: await client.buildImageUrl(img.file_path, imageType, imageType === "poster" ? "w780" : "w1280"),
+          thumbnail: await client.buildImageUrl(img.file_path, imageType, imageType === "poster" ? "w185" : "w300"),
           original: await client.buildImageUrl(img.file_path, imageType, "original")
         }
       }))
@@ -363,12 +411,16 @@ class ImageServiceHandler {
     }
 
     const config = await this.tmdb.getConfig();
+    const posters = response.body.posters?.slice(0, REQUEST_LIMITS.MAX_POSTERS) || [];
+    const backdrops = response.body.backdrops?.slice(0, REQUEST_LIMITS.MAX_BACKDROPS) || [];
+    const logos = response.body.logos?.slice(0, REQUEST_LIMITS.MAX_LOGOS) || [];
+
     return {
       ok: true,
       images: config,
-      posters: response.body.posters?.slice(0, REQUEST_LIMITS.MAX_POSTERS) || [],
-      backdrops: response.body.backdrops?.slice(0, REQUEST_LIMITS.MAX_BACKDROPS) || [],
-      logos: response.body.logos?.slice(0, REQUEST_LIMITS.MAX_LOGOS) || []
+      posters: await ImageProcessor.enrichImageList(posters, this.tmdb, "poster"),
+      backdrops: await ImageProcessor.enrichImageList(backdrops, this.tmdb, "backdrop"),
+      logos: await ImageProcessor.enrichImageList(logos, this.tmdb, "logo")
     };
   }
 
@@ -382,10 +434,11 @@ class ImageServiceHandler {
     }
 
     const config = await this.tmdb.getConfig();
+    const posters = response.body.posters?.slice(0, REQUEST_LIMITS.MAX_POSTERS) || [];
     return {
       ok: true,
       images: config,
-      posters: response.body.posters?.slice(0, REQUEST_LIMITS.MAX_POSTERS) || []
+      posters: await ImageProcessor.enrichImageList(posters, this.tmdb, "poster")
     };
   }
 
@@ -398,10 +451,11 @@ class ImageServiceHandler {
     }
 
     const config = await this.tmdb.getConfig();
+    const stills = response.body.stills?.slice(0, REQUEST_LIMITS.MAX_STILLS) || [];
     return {
       ok: true,
       images: config,
-      stills: response.body.stills?.slice(0, REQUEST_LIMITS.MAX_STILLS) || []
+      stills: await ImageProcessor.enrichImageList(stills, this.tmdb, "still")
     };
   }
 
@@ -412,10 +466,11 @@ class ImageServiceHandler {
     }
 
     const config = await this.tmdb.getConfig();
+    const profiles = response.body.profiles?.slice(0, REQUEST_LIMITS.MAX_PROFILES) || [];
     return {
       ok: true,
       images: config,
-      profiles: response.body.profiles?.slice(0, REQUEST_LIMITS.MAX_PROFILES) || []
+      profiles: await ImageProcessor.enrichImageList(profiles, this.tmdb, "profile")
     };
   }
 
@@ -426,10 +481,11 @@ class ImageServiceHandler {
     }
 
     const config = await this.tmdb.getConfig();
+    const logos = response.body.logos?.slice(0, REQUEST_LIMITS.MAX_LOGOS) || [];
     return {
       ok: true,
       images: config,
-      logos: response.body.logos?.slice(0, REQUEST_LIMITS.MAX_LOGOS) || []
+      logos: await ImageProcessor.enrichImageList(logos, this.tmdb, "logo")
     };
   }
 
@@ -440,10 +496,11 @@ class ImageServiceHandler {
     }
 
     const config = await this.tmdb.getConfig();
+    const logos = response.body.logos?.slice(0, REQUEST_LIMITS.MAX_LOGOS) || [];
     return {
       ok: true,
       images: config,
-      logos: response.body.logos?.slice(0, REQUEST_LIMITS.MAX_LOGOS) || []
+      logos: await ImageProcessor.enrichImageList(logos, this.tmdb, "logo")
     };
   }
 
@@ -454,11 +511,13 @@ class ImageServiceHandler {
     }
 
     const config = await this.tmdb.getConfig();
+    const posters = response.body.posters?.slice(0, REQUEST_LIMITS.MAX_POSTERS) || [];
+    const backdrops = response.body.backdrops?.slice(0, REQUEST_LIMITS.MAX_BACKDROPS) || [];
     return {
       ok: true,
       images: config,
-      posters: response.body.posters?.slice(0, REQUEST_LIMITS.MAX_POSTERS) || [],
-      backdrops: response.body.backdrops?.slice(0, REQUEST_LIMITS.MAX_BACKDROPS) || []
+      posters: await ImageProcessor.enrichImageList(posters, this.tmdb, "poster"),
+      backdrops: await ImageProcessor.enrichImageList(backdrops, this.tmdb, "backdrop")
     };
   }
 }
@@ -486,7 +545,6 @@ class ProviderServiceHandler {
       const movieProviders = movieResponse.body?.results || [];
       const tvProviders = tvResponse.body?.results || [];
 
-      // Merge and deduplicate providers
       const providerMap = new Map();
       [...movieProviders, ...tvProviders].forEach(provider => {
         if (provider?.provider_id) {
@@ -494,7 +552,6 @@ class ProviderServiceHandler {
         }
       });
 
-      // Build enhanced provider objects with logos
       const config = await this.tmdb.getConfig();
       const logoBase = config?.secure_base_url || config?.base_url || "https://image.tmdb.org/t/p/";
       const logoSize = chooseOptimalSize(config.logo_sizes || [], "w92");
@@ -527,21 +584,44 @@ class SearchServiceHandler {
       throw new Error("Missing search query");
     }
 
-    const cacheKey = `search_${query}_${expand}_${page}_${this.tmdb.apiKey}`;
+    let searchTitle = query;
+    let searchYear = null;
+
+    if (query.includes('.') || query.includes('_') || query.includes('20') || query.includes('19')) {
+      const parsed = FilenameParser.parse(query);
+      if (parsed.title) {
+        searchTitle = parsed.title;
+        searchYear = parsed.year;
+      }
+    }
+
+    const cacheKey = `search_${searchTitle}_${searchYear}_${expand}_${page}_${this.tmdb.apiKey}`;
     let results = GLOBAL_CACHE.get(cacheKey);
 
     if (!results) {
-      const response = await this.tmdb.request("/search/multi", {
-        query,
+      const searchParams = {
+        query: searchTitle,
         language: "en-US",
         page
-      });
+      };
+      // TMDb multi-search doesn't support year param directly, but we can filter results
+
+      const response = await this.tmdb.request("/search/multi", searchParams);
 
       if (!response.ok) {
         throw new Error(`Search failed: ${response.status}`);
       }
 
-      results = response.body.results?.map(item => ({
+      let rawResults = response.body.results || [];
+      if (searchYear) {
+        const filtered = rawResults.filter(item => {
+          const itemYear = (item.release_date || item.first_air_date || "").split('-')[0];
+          return itemYear === searchYear;
+        });
+        if (filtered.length > 0) rawResults = filtered;
+      }
+
+      results = rawResults.map(item => ({
         id: item.id,
         media_type: item.media_type,
         title: item.title || item.name || null,
@@ -554,7 +634,6 @@ class SearchServiceHandler {
         vote_count: item.vote_count || 0
       })) || [];
 
-      // Expand season/episode details if requested
       if (expand === "seasons") {
         const tvItems = results
           .filter(item => item.media_type === "tv")
@@ -570,7 +649,7 @@ class SearchServiceHandler {
 
               if (details.ok && details.body?.seasons) {
                 tvItem.seasons = details.body.seasons
-                  .filter(season => season.season_number >= 0) // Exclude specials unless needed
+                  .filter(season => season.season_number >= 0)
                   .slice(0, REQUEST_LIMITS.MAX_SEASONS_PER_SHOW)
                   .map(season => ({
                     season_number: season.season_number,
@@ -580,7 +659,6 @@ class SearchServiceHandler {
                     overview: season.overview
                   }));
 
-                // Fetch episodes for small seasons
                 await Promise.all(
                   tvItem.seasons
                     .filter(season => season.episode_count <= REQUEST_LIMITS.MAX_EPISODES_FETCH)
@@ -618,7 +696,8 @@ class SearchServiceHandler {
 
     return {
       ok: true,
-      query,
+      query: searchTitle,
+      year: searchYear,
       page,
       total_results: results.length,
       results
@@ -655,7 +734,6 @@ class MetadataServiceHandler {
       return { imdb_id: imdbMatch[1] };
     }
 
-    // Handle direct IDs
     if (input.startsWith("tt")) {
       return { imdb_id: input };
     }
@@ -677,8 +755,16 @@ class MetadataServiceHandler {
 
     let identifiers = {};
     let title = queryParam;
+    let year = null;
 
-    // Extract identifiers from various sources
+    if (queryParam && (queryParam.includes('.') || queryParam.includes('_') || queryParam.includes('20') || queryParam.includes('19'))) {
+      const parsed = FilenameParser.parse(queryParam);
+      if (parsed.title) {
+        title = parsed.title;
+        year = parsed.year;
+      }
+    }
+
     if (urlParam) {
       identifiers = { ...identifiers, ...this.extractIdentifiers(urlParam) };
     }
@@ -687,23 +773,23 @@ class MetadataServiceHandler {
       identifiers = { ...identifiers, ...this.extractIdentifiers(idParam) };
     }
 
-    // Fetch data from different services concurrently where possible
     const [omdbData, tmdbData, tvdbData] = await Promise.allSettled([
-      this.fetchOmdbData(identifiers, title),
-      this.fetchTmdbData(identifiers, title),
+      this.fetchOmdbData(identifiers, title, year),
+      this.fetchTmdbData(identifiers, title, year),
       this.fetchTvdbData(identifiers, title)
     ]);
 
     return {
       ok: true,
-      query: queryParam || idParam || urlParam || null,
+      query: title || idParam || urlParam || null,
+      year: year,
       omdb: omdbData.status === "fulfilled" ? omdbData.value : null,
       tmdb: tmdbData.status === "fulfilled" ? tmdbData.value : null,
       tvdb: tvdbData.status === "fulfilled" ? tvdbData.value : null
     };
   }
 
-  async fetchOmdbData(identifiers, title) {
+  async fetchOmdbData(identifiers, title, year = null) {
     if (!this.omdb.apiKey) return null;
 
     let omdb = null;
@@ -713,10 +799,11 @@ class MetadataServiceHandler {
         omdb = response.body;
       }
     } else if (title) {
-      const response = await this.omdb.request({ t: title, plot: "short" });
+      const params = { t: title, plot: "short" };
+      if (year) params.y = year;
+      const response = await this.omdb.request(params);
       if (response.ok && response.body?.Response !== "False") {
         omdb = response.body;
-        // Update IMDb ID if found
         if (!identifiers.imdb_id && omdb.imdbID) {
           identifiers.imdb_id = omdb.imdbID;
         }
@@ -755,7 +842,7 @@ class MetadataServiceHandler {
     return null;
   }
 
-  async fetchTmdbData(identifiers, title) {
+  async fetchTmdbData(identifiers, title, year = null) {
     if (!this.tmdb.apiKey) return null;
 
     let tmdb = null;
@@ -770,7 +857,6 @@ class MetadataServiceHandler {
     ].join(",");
 
     if (identifiers.tmdb_id) {
-      // Try TV first, then movie
       let response = await this.tmdb.request(
         `/tv/${identifiers.tmdb_id}`, 
         { append_to_response: appendFields }
@@ -816,7 +902,16 @@ class MetadataServiceHandler {
       });
 
       if (searchResponse.ok && searchResponse.body?.results?.length) {
-        const first = searchResponse.body.results[0];
+        let results = searchResponse.body.results;
+        if (year) {
+          const filtered = results.filter(item => {
+            const itemYear = (item.release_date || item.first_air_date || "").split('-')[0];
+            return itemYear === year;
+          });
+          if (filtered.length > 0) results = filtered;
+        }
+
+        const first = results[0];
         const detailsResponse = await this.tmdb.request(
           `/${first.media_type}/${first.id}`,
           { append_to_response: appendFields }
@@ -831,6 +926,12 @@ class MetadataServiceHandler {
     if (tmdb) {
       const config = await this.tmdb.getConfig();
       const baseImageUrl = config?.secure_base_url || config?.base_url || "";
+
+      const posters = (tmdb.images?.posters || []).slice(0, REQUEST_LIMITS.MAX_POSTERS);
+      const backdrops = (tmdb.images?.backdrops || []).slice(0, REQUEST_LIMITS.MAX_BACKDROPS);
+
+      const enrichedPosters = await ImageProcessor.enrichImageList(posters, this.tmdb, "poster");
+      const enrichedBackdrops = await ImageProcessor.enrichImageList(backdrops, this.tmdb, "backdrop");
 
       return {
         tmdb_id: tmdb.id || null,
@@ -862,37 +963,29 @@ class MetadataServiceHandler {
         })) || [],
         number_of_episodes: tmdb.number_of_episodes || null,
         number_of_seasons: tmdb.number_of_seasons || null,
-        seasons: tmdb.seasons?.map(s => ({
+        seasons: await Promise.all((tmdb.seasons || []).map(async s => ({
           season_number: s.season_number,
           name: s.name,
           episode_count: s.episode_count,
           air_date: s.air_date,
-          poster_path: s.poster_path ? `${baseImageUrl}w500${s.poster_path}` : null
-        })) || [],
+          poster_path: s.poster_path ? `${baseImageUrl}w500${s.poster_path}` : null,
+          poster_urls: s.poster_path ? {
+            small: await this.tmdb.buildImageUrl(s.poster_path, "poster", "w92"),
+            medium: await this.tmdb.buildImageUrl(s.poster_path, "poster", "w500"),
+            thumbnail: await this.tmdb.buildImageUrl(s.poster_path, "poster", "w185"),
+            original: await this.tmdb.buildImageUrl(s.poster_path, "poster", "original")
+          } : null
+        }))),
         credits: tmdb.credits || null,
         videos: tmdb.videos || null,
         recommendations: tmdb.recommendations?.results?.slice(0, 10) || [],
         similar: tmdb.similar?.results?.slice(0, 10) || [],
         reviews: tmdb.reviews?.results?.slice(0, 5) || [],
         external_ids: tmdb.external_ids || null,
-        posters: (tmdb.images?.posters || []).slice(0, REQUEST_LIMITS.MAX_POSTERS).map(p => ({
-          ...p,
-          urls: {
-            small: `${baseImageUrl}w154${p.file_path}`,
-            medium: `${baseImageUrl}w500${p.file_path}`,
-            large: `${baseImageUrl}w780${p.file_path}`,
-            original: `${baseImageUrl}original${p.file_path}`
-          }
-        })) || [],
-        backdrops: (tmdb.images?.backdrops || []).slice(0, REQUEST_LIMITS.MAX_BACKDROPS).map(b => ({
-          ...b,
-          urls: {
-            small: `${baseImageUrl}w300${b.file_path}`,
-            medium: `${baseImageUrl}w780${b.file_path}`,
-            large: `${baseImageUrl}w1280${b.file_path}`,
-            original: `${baseImageUrl}original${b.file_path}`
-          }
-        })) || [],
+        poster_thumb: enrichedPosters[0]?.urls?.thumbnail || null,
+        backdrop_thumb: enrichedBackdrops[0]?.urls?.thumbnail || null,
+        posters: enrichedPosters,
+        backdrops: enrichedBackdrops,
         images_config: config || null
       };
     }
@@ -912,7 +1005,6 @@ class MetadataServiceHandler {
       }
     }
 
-    // Fallback to title search
     if (!tvdb && title) {
       const response = await this.tvdb.request(`/search?query=${encodeURIComponent(title)}`);
       if (response.ok && response.body?.data?.length) {
@@ -950,17 +1042,14 @@ class MetadataServiceHandler {
 /* ========== Main Handler ========== */
 export default {
   async fetch(request, env, ctx) {
-    // Handle preflight requests
     if (request.method === "OPTIONS") {
       return new Response(null, { headers: CORS_HEADERS });
     }
 
-    // Get API keys from environment or fallbacks
     const TMDB_API_KEY = env?.TMDB_API_KEY || DEFAULT_API_KEYS.TMDB;
     const OMDB_API_KEY = env?.OMDB_API_KEY || DEFAULT_API_KEYS.OMDB;
     const TVDB_API_KEY = env?.TVDB_API_KEY || DEFAULT_API_KEYS.TVDB;
 
-    // Initialize clients
     const tmdbClient = new TmdbClient(TMDB_API_KEY);
     const omdbClient = new OmdbClient(OMDB_API_KEY);
     const tvdbClient = new TvdbClient(TVDB_API_KEY);
@@ -970,11 +1059,10 @@ export default {
       const path = url.pathname.replace(/^\/+|\/+$/g, "");
       const segments = path ? path.split("/") : [];
 
-      // Root endpoint
       if (segments.length === 0) {
         return successResponse({
           service: "TMDb/OMDb/TVDB Metadata Worker (No Database)",
-          version: "3.0",
+          version: "3.5",
           endpoints: {
             images: [
               "GET /tmdb/config",
@@ -985,7 +1073,8 @@ export default {
               "GET /tmdb/person/{id}/images",
               "GET /tmdb/company/{id}/images",
               "GET /tmdb/network/{id}/images",
-              "GET /tmdb/collection/{id}/images"
+              "GET /tmdb/collection/{id}/images",
+              "GET /tmdb/thumbnail?path={path}&type={type}"
             ],
             providers: [
               "GET /providers/top?limit=50&region=US"
@@ -998,16 +1087,13 @@ export default {
               "GET /lookup?id={id}",
               "GET /lookup?q={title}"
             ]
-          },
-          documentation: "https://github.com/your-repo/docs"
+          }
         });
       }
 
-      // Route handling
       if (segments[0] === "tmdb") {
         const imageHandler = new ImageServiceHandler(tmdbClient);
 
-        // Configuration endpoint
         if (segments[1] === "config") {
           try {
             const config = await tmdbClient.getConfig();
@@ -1017,123 +1103,85 @@ export default {
           }
         }
 
-        // Movie images
+        if (segments[1] === "thumbnail") {
+          const imagePath = url.searchParams.get("path");
+          const type = url.searchParams.get("type") || "poster";
+          if (!imagePath) return errorResponse("Missing image path", 400);
+
+          const preferredSize = type === "poster" ? "w185" : "w300";
+          const imageUrl = await tmdbClient.buildImageUrl(imagePath, type, preferredSize);
+
+          if (!imageUrl) return errorResponse("Failed to build image URL", 404);
+          return Response.redirect(imageUrl, 302);
+        }
+
         if (segments[1] === "movie" && segments[3] === "images") {
           const movieId = segments[2];
           if (!movieId) return errorResponse("Missing movie ID", 400);
-          
           const result = await imageHandler.getMovieImages(movieId);
-          return result.ok 
-            ? successResponse(result) 
-            : errorResponse(result.tmdb_error?.status_message || "Failed to fetch movie images", 502);
+          return result.ok ? successResponse(result) : errorResponse(result.tmdb_error?.status_message || "Failed", 502);
         }
 
-        // TV images
         if (segments[1] === "tv" && segments[3] === "images" && segments.length === 4) {
           const tvId = segments[2];
           if (!tvId) return errorResponse("Missing TV ID", 400);
-          
           const result = await imageHandler.getTvImages(tvId);
-          return result.ok 
-            ? successResponse(result) 
-            : errorResponse(result.tmdb_error?.status_message || "Failed to fetch TV images", 502);
+          return result.ok ? successResponse(result) : errorResponse(result.tmdb_error?.status_message || "Failed", 502);
         }
 
-        // TV season images
         if (segments[1] === "tv" && segments[3] === "season" && segments[5] === "images") {
           const [tvId, seasonNumber] = [segments[2], segments[4]];
-          if (!tvId || !seasonNumber) return errorResponse("Missing TV ID or season number", 400);
-          
           const result = await imageHandler.getTvSeasonImages(tvId, seasonNumber);
-          return result.ok 
-            ? successResponse(result) 
-            : errorResponse(result.tmdb_error?.status_message || "Failed to fetch season images", 502);
+          return result.ok ? successResponse(result) : errorResponse(result.tmdb_error?.status_message || "Failed", 502);
         }
 
-        // TV episode images
-        if (
-          segments[1] === "tv" && 
-          segments[3] === "season" && 
-          segments[5] === "episode" && 
-          segments[7] === "images"
-        ) {
+        if (segments[1] === "tv" && segments[3] === "season" && segments[5] === "episode" && segments[7] === "images") {
           const [tvId, seasonNumber, episodeNumber] = [segments[2], segments[4], segments[6]];
-          if (!tvId || !seasonNumber || !episodeNumber) {
-            return errorResponse("Missing TV ID, season number, or episode number", 400);
-          }
-          
           const result = await imageHandler.getTvEpisodeImages(tvId, seasonNumber, episodeNumber);
-          return result.ok 
-            ? successResponse(result) 
-            : errorResponse(result.tmdb_error?.status_message || "Failed to fetch episode images", 502);
+          return result.ok ? successResponse(result) : errorResponse(result.tmdb_error?.status_message || "Failed", 502);
         }
 
-        // Person images
         if (segments[1] === "person" && segments[3] === "images") {
           const personId = segments[2];
-          if (!personId) return errorResponse("Missing person ID", 400);
-          
           const result = await imageHandler.getPersonImages(personId);
-          return result.ok 
-            ? successResponse(result) 
-            : errorResponse(result.tmdb_error?.status_message || "Failed to fetch person images", 502);
+          return result.ok ? successResponse(result) : errorResponse(result.tmdb_error?.status_message || "Failed", 502);
         }
 
-        // Company images
         if (segments[1] === "company" && segments[3] === "images") {
           const companyId = segments[2];
-          if (!companyId) return errorResponse("Missing company ID", 400);
-          
           const result = await imageHandler.getCompanyImages(companyId);
-          return result.ok 
-            ? successResponse(result) 
-            : errorResponse(result.tmdb_error?.status_message || "Failed to fetch company images", 502);
+          return result.ok ? successResponse(result) : errorResponse(result.tmdb_error?.status_message || "Failed", 502);
         }
 
-        // Network images
         if (segments[1] === "network" && segments[3] === "images") {
           const networkId = segments[2];
-          if (!networkId) return errorResponse("Missing network ID", 400);
-          
           const result = await imageHandler.getNetworkImages(networkId);
-          return result.ok 
-            ? successResponse(result) 
-            : errorResponse(result.tmdb_error?.status_message || "Failed to fetch network images", 502);
+          return result.ok ? successResponse(result) : errorResponse(result.tmdb_error?.status_message || "Failed", 502);
         }
 
-        // Collection images
         if (segments[1] === "collection" && segments[3] === "images") {
           const collectionId = segments[2];
-          if (!collectionId) return errorResponse("Missing collection ID", 400);
-          
           const result = await imageHandler.getCollectionImages(collectionId);
-          return result.ok 
-            ? successResponse(result) 
-            : errorResponse(result.tmdb_error?.status_message || "Failed to fetch collection images", 502);
+          return result.ok ? successResponse(result) : errorResponse(result.tmdb_error?.status_message || "Failed", 502);
         }
 
         return errorResponse("Unknown TMDB endpoint", 404);
       }
 
-      // Providers endpoint
       if (segments[0] === "providers" && segments[1] === "top") {
         const providerHandler = new ProviderServiceHandler(tmdbClient);
         const limit = Math.min(Number(url.searchParams.get("limit")) || 50, 100);
         const region = url.searchParams.get("region") || "US";
-        
         const providers = await providerHandler.getTopProviders(limit, region);
         return successResponse({ region, providers });
       }
 
-      // Search endpoint
       if (segments[0] === "search") {
         const searchHandler = new SearchServiceHandler(tmdbClient);
         const query = url.searchParams.get("q") || url.searchParams.get("query");
         const expand = url.searchParams.get("expand") || "";
         const page = Math.max(1, Math.min(100, Number(url.searchParams.get("page")) || 1));
-        
         if (!query) return errorResponse("Missing search query", 400);
-        
         try {
           const result = await searchHandler.search(query, expand, page);
           return successResponse(result);
@@ -1142,17 +1190,14 @@ export default {
         }
       }
 
-      // Lookup endpoint (combined lookup from all APIs)
       if (segments[0] === "lookup") {
         const metadataHandler = new MetadataServiceHandler(tmdbClient, omdbClient, tvdbClient);
-        
         const params = {
           url: url.searchParams.get("url"),
           id: url.searchParams.get("id"),
           q: url.searchParams.get("q") || url.searchParams.get("query"),
           expand: url.searchParams.get("expand") || ""
         };
-        
         try {
           const result = await metadataHandler.lookup(params);
           return successResponse(result);
